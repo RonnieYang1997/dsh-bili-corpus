@@ -29,6 +29,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
@@ -76,6 +77,7 @@ def log_line(msg):
 from bilibili_transcribe import get_wbi_key, wbi_sign, COOKIE, SSL_CTX  # noqa: E402
 
 MID = 10850097
+UP_NAME = '独夫之心'
 GAMING_KEYWORDS = ['黑神话悟空', '黑神话', '打游戏', '勇闯', '游戏实况', '游戏直播', '电竞']
 
 # ── 用户不收录的主题（2026-11-12 加，用户口径：「NBA 和 LOL 的信息我不关注，不要收录」） ──
@@ -325,8 +327,70 @@ def fetch_all_videos(pages=5, per_page=50):
         if len(vlist) < per_page:
             break
         time.sleep(2)
+    if not all_videos:
+        # 2026-11-27：空间接口整体被风控（-352 / HTTP 412 / -799 轮着来，
+        # 8 次重试 × 两种 UA 全挂）时，原来会「成功返回 0 条」，
+        # 上层看到的就是「没有新视频」——静默漏稿。改用搜索接口按发布时间兜底。
+        log_line("  空间接口不可用（风控），改用搜索接口兜底")
+        all_videos = _fetch_via_search(pages=max(pages, 3))
+        log_line("  兜底抓到 %d 条" % len(all_videos))
     log_line("  共抓到 %d 条投稿" % len(all_videos))
     return all_videos
+
+
+def _fetch_via_search(pages=3, per_page=30):
+    """用搜索接口（x/web-interface/wbi/search/type）按发布时间抓该 UP 的投稿。
+
+    返回与空间接口 vlist 同形的 dict（bvid/title/created/length），
+    供 pick_new() 直接消费。只在空间接口被风控时调用。
+    """
+    try:
+        key = get_wbi_key()
+    except Exception as e:
+        log_line("  搜索兜底：拿不到 WBI key（%s）" % e)
+        return []
+    out, seen = [], set()
+    for pn in range(1, pages + 1):
+        params = {'keyword': UP_NAME, 'search_type': 'video', 'page': pn,
+                  'page_size': per_page, 'order': 'pubdate'}
+        signed = wbi_sign(params, key)
+        qs = '&'.join('%s=%s' % (k, urllib.parse.quote(str(signed[k]), safe=''))
+                      for k in sorted(signed))
+        req = urllib.request.Request(
+            'https://api.bilibili.com/x/web-interface/wbi/search/type?' + qs)
+        req.add_header('User-Agent', USER_AGENTS[0])
+        req.add_header('Referer', 'https://search.bilibili.com/')
+        if COOKIE:
+            req.add_header('Cookie', COOKIE)
+        data = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=20, context=SSL_CTX) as resp:
+                    data = json.loads(resp.read().decode())
+                if data.get('code') == 0:
+                    break
+                log_line("  搜索兜底第 %d 页：code=%s" % (pn, data.get('code')))
+            except Exception as e:
+                log_line("  搜索兜底第 %d 页失败：%s" % (pn, e))
+            time.sleep(3 + attempt * 3)
+        if not data or data.get('code') != 0:
+            break
+        res = (data.get('data') or {}).get('result') or []
+        if not res:
+            break
+        for it in res:
+            if it.get('author') != UP_NAME:
+                continue
+            bv = it.get('bvid')
+            if not bv or bv in seen:
+                continue
+            seen.add(bv)
+            out.append({'bvid': bv,
+                        'title': re.sub(r'<[^>]+>', '', it.get('title') or ''),
+                        'created': int(it.get('pubdate') or 0),
+                        'length': it.get('duration') or ''})
+        time.sleep(1)
+    return out
 
 
 def has_cookie():

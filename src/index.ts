@@ -1318,6 +1318,10 @@ export function apply(ctx: PluginContext, _config?: Record<string, unknown>): vo
     // 逐篇串行（1 篇 1 次 LLM 调用）；单篇失败只记 no_patch，不炸整批
     let patched = 0; let empty = 0; let noPatch = 0
     const llmSkipped: string[] = []
+    // 2026-11-27：单篇 LLM 全段解析失败时只 +1 计数，既不写补丁也不进 report，
+    // 于是 apply/record 都不会给它建台账条目 —— 稿子静默漏掉（批 240 的 6331 字台湾稿）。
+    // 把 bvid 带回去，至少让调用方看得见。
+    const noPatchBvids: string[] = []
     const t0 = Date.now()
     for (const item of queue) {
       const bvid = String(item.bvid)
@@ -1328,7 +1332,7 @@ export function apply(ctx: PluginContext, _config?: Record<string, unknown>): vo
       // 上下文失效/上游抖动常常只打中某一篇：不要整批 break（实测 2026-11-12 批 11
       // 018/019/020 全灭但 021 正常）。跳过这一篇继续跑完，最后把没跑成的列出来。
       else if (r === 'unavailable') llmSkipped.push(bvid)
-      else noPatch += 1
+      else { noPatch += 1; noPatchBvids.push(bvid) }
     }
     const llmDown = llmSkipped.length > 0
     // 上游整段不可用：不 record（这篇没跑过），本批直接判 UNKNOWN，等恢复了重跑同一批号。
@@ -1390,6 +1394,7 @@ export function apply(ctx: PluginContext, _config?: Record<string, unknown>): vo
       docsWithPatches: patched,
       docsEmpty: empty,
       docsNoPatch: noPatch,
+      noPatchDocs: noPatchBvids,
       patches: report.total_patches ?? null,
       dropped: report.total_dropped ?? null,
       applied: Array.isArray(report.reports) ? report.reports.filter((r: any) => r && r.ok).length : null,
