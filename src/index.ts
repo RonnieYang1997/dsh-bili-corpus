@@ -1728,9 +1728,12 @@ export function apply(ctx: PluginContext, _config?: Record<string, unknown>): vo
         const hit = findDoc(job.bvid)
         if (hit && docChars(hit) >= 3000) {
           const len = docChars(hit)
-          const arch = archiveDoc(job.bvid, hit)
+          // 归档必须按「本 job 的语料」取路径：转写是排队的，回调在 bindCorpus 之外执行，
+          // 直接用 P() 会落到当时生效的另一个语料（2026-12-11：capital 的 094 被写进 qianneng 的存档）。
+          const arch = bindCorpus(job.corpus, () => archiveDoc(job.bvid, hit))
+          const archPath = bindCorpus(job.corpus, () => join(P().archive, basename(hit)))
           finish({
-            state: 'done', stage: 'done', path: join(P().archive, basename(hit)),
+            state: 'done', stage: 'done', path: archPath,
             textLength: len, cached: true,
             message: `命中缓存（${basename(dirname(hit))}）${arch.archived ? ' · 已补归档' : arch.kept ? ' · 存档已有稿（保留）' : ''}`,
           })
@@ -1780,10 +1783,11 @@ export function apply(ctx: PluginContext, _config?: Record<string, unknown>): vo
                 // 落点在 P().landing（临时落脚）；真正的产物要归档进 git 仓 + 补索引。
                 // 必须把引擎回报的 msg.path 传进去：plain/title 命名的稿子文件名不含 BV 号，
                 // 不传就 findDoc 找不到 → 归档失败 + 索引被写成假名（2026-11-25 案底）。
-                const arch = msg.cached === true
+                const arch = bindCorpus(job.corpus, () => msg.cached === true
                   ? { archived: false, kept: false }
-                  : archiveDoc(job.bvid, msg.path ? String(msg.path) : undefined)
-                const productPath = msg.path ? join(P().archive, basename(String(msg.path))) : ''
+                  : archiveDoc(job.bvid, msg.path ? String(msg.path) : undefined))
+                const productPath = bindCorpus(job.corpus, () =>
+                  msg.path ? join(P().archive, basename(String(msg.path))) : '')
                 finish({
                   state: 'done', stage: 'done',
                   path: existsSync(productPath) ? productPath : (msg.path ? String(msg.path) : null),
