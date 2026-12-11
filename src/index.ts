@@ -1826,6 +1826,9 @@ export function apply(ctx: PluginContext, _config?: Record<string, unknown>): vo
 
   /** 队列泵：空闲时取下一条 queued 串行执行（按任务入队时的语料绑定，防串库）。 */
   async function drainBiliQueue(): Promise<void> {
+    // 自愈：biliBusy 若指向一条已经不在 running 的任务（旧进程残留 / 别的语料挂住），
+    // 不清掉就会让 `while (!biliBusy)` 永远成立，队列整条堵死且面板显示 busy=null（2026-12-11 案底）。
+    if (biliBusy && biliBusy.state !== 'running') biliBusy = null
     while (!biliBusy) {
       const next = jobs.find((j) => j.state === 'queued')
       if (!next) return
@@ -1843,7 +1846,11 @@ export function apply(ctx: PluginContext, _config?: Record<string, unknown>): vo
     const bvid = extractBvid(input)
     if (!bvid) return { ok: false, error: `无法从输入里认出 BVID：${String(input).slice(0, 80)}` }
     const existing = jobs.find((j) => j.bvid === bvid && (j.state === 'queued' || j.state === 'running'))
-    if (existing) return { ok: true, job: existing }
+    if (existing) {
+      // 幂等重入必须顺手踢一下泵：否则一条卡在 queued 的旧任务永远等不到任何 drain（2026-12-11 案底）。
+      void drainBiliQueue()
+      return { ok: true, job: existing }
+    }
     const job: BiliJob = {
       id: `bj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       bvid, url: /^https?:/.test(input) ? input : null,
@@ -2152,6 +2159,8 @@ export function apply(ctx: PluginContext, _config?: Record<string, unknown>): vo
         const job = findJob(id)
         return JSON.stringify(job ? { ok: true, job } : { ok: false, error: `没有任务 ${id}` }, null, 2)
       }
+      // 查队列顺手踢一下泵：任何一次 bili_jobs 都能把「排队中但没人跑」的僵局救回来。
+      void drainBiliQueue()
       const limit = Math.min(50, Math.max(1, Number(args?.limit) || 8))
       const summary = biliSummary()
       return JSON.stringify({
