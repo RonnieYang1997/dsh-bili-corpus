@@ -86,13 +86,19 @@ NIGHTLY-RESULT: ok discovered=N transcribed=N batches=N patches=N pending=0 gate
 14. **作者名会被改成「更有名的名字」——已从提示词层根治**：2026-11-11 批 224 第三次出现「读甫老师 → 杜甫老师」。现在 `src/index.ts` 的 `SYSTEM_PROMPT` 第 9 条写死「作者自称固定是 独夫老师/独夫之心，杜甫/读甫/读副/毒夫 一律改回」，第 10 条写死「成语回到词典形，别补字过头（有地放矢→有的放矢）」。改动提示词属于稳定块：改完必须 `bash scripts/build.sh` + `dev_reload_package`，并 grep `lib/index.js` 确认新句子进了产物，否则跑的还是旧提示词。
 15. **「LOL」是时政节目名，不是英雄联盟**：UP 主有 45 篇「LOL之日报 / LOL之艾欧尼亚 / LOL之恕瑞玛」等，是用游戏地图做比喻的时政内容。2026-11-12 加 `TOPIC_KEYWORDS`（NBA/湖人/勇士/库里/篮球/LPL/LCK/英雄联盟/S赛/MSI/全球总决赛）时**故意不含 `LOL`**——把 `LOL` 写进任何过滤表都会一次性挡掉/删掉这批时政稿。同理别拿「艾欧尼亚/恕瑞玛/德玛西亚」当游戏词。
 
+16. **`apply_smoothing.py` 的 find 是拿「快照原文」校验的**：同一文件里，前一条补丁刚改出来的文本**不能**作为后一条的 find——它只认 apply 前那一刻的原文，所以后一条会静默不落地（报告里 `total_patches` 照算，`applied` 却少一条）。典型场景：stutter 守卫单条只许删 1~8 字，超过 8 字的长复读要拆两步，就必须**分两趟 apply**（每趟重新 `snap`）。2026-11-22 批 236 的 `他不焦虑，低汇率，他不焦虑的原因` 就是这样：`fix-236` 删掉前半段、`fix-236b` 再删后半段。判断方法：比对 `report-fix-N.json` 的 `total_patches` 与各篇 `applied` 数量，不等就是有 find 没命中。
+
 ## Cookie（充电专属 / 会员视频）
 
-取法（`python/engine/scripts/bilibili_transcribe.py` 的 `_load_cookie()`，三层优先级）：
+取法：`python/engine/scripts/bilibili_transcribe.py` 里 `COOKIE = _resolve_cookie(quiet=True)`，实现在 `python/engine/scripts/bili_credentials.py` 的 `cookie_candidates()`，优先级（先命中先赢）：
 
-1. 环境变量 `BILI_COOKIE`
-2. `~/.dsh/bili-cookie.txt`（推荐：换 cookie 只覆盖这个文件，不用改代码）
-3. 文件里的 `_DEFAULT_COOKIE` 兜底
+1. 显式参数 / 环境变量 `BILI_COOKIE`
+2. `BILI_COOKIE_FILE` 指定的文件
+3. 当前目录 `./cookies.txt`、引擎目录 `cookies.txt`
+4. `~/.dsh/bili-cookie.txt`（推荐：换 cookie 只覆盖这个文件）
+5. `%APPDATA%\bilibili-transcribe\cookies.txt`（浏览器插件那套的落点）
+
+**两个文件都要写**：历史上有一次只写了 4 号文件，而当时 `cookie_candidates()` 还没把它列进去，等于一个月没生效（2026-11-14 事故）；现在两处都写，谁都拦不住。
 
 换 cookie：把浏览器里整条 `cookie` 原样写进 `~/.dsh/bili-cookie.txt`（一行），重新 `bili_transcribe` 即可。
 `discover.py` 的 `has_cookie()` 直接读 `bilibili_transcribe.COOKIE`，所以充电专属那条会自动从「跳过」变成「重试」。
@@ -105,6 +111,6 @@ python -c "import sys,json,urllib.request; sys.path.insert(0,'.'); import bilibi
 
 ## 定时
 
-- DSH 会话内每日 01:00 提醒（`schedule_create` 建的那条）触发本流程。
+- DSH 会话内每日 **00:01** 提醒（`schedule_create` 那条 `schedule-6a999fc7-…`，2026-11-16 由 01:00 改成 00:01）触发本流程。
 - 旧的 Windows 计划任务 `\DufuNightlyDownload`（21:00）与 `\DufuNightlyTranscribe`（00:00）**已停用**。
 - 想全自动跑批（不用会话）：`DSH_CORPUS_AUTO=1` 打开插件守护循环（每 `DSH_CORPUS_INTERVAL_MS`，默认 15 分钟开一批，只做疏文，不做发现/转写）。
